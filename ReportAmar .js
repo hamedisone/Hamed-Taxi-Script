@@ -4,8 +4,11 @@
 // @version      1.0.0
 // @description  ساخت گزارش فعالیت سوپروایزر از جزئیات گزارش SP
 // @match        https://transportationdepartment.ir/divisions/sp/reports/*
+// @match        https://web.bale.ai/chat*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
 // ==/UserScript==
 
 (() => {
@@ -14,6 +17,10 @@
   const PANEL_ID = 'alparo-sp-report-panel';
   const POSITION_KEY = 'alparo-sp-report-panel-position-v1';
   const COLLAPSED_KEY = 'alparo-sp-report-panel-collapsed-v1';
+  const PENDING_REPORT_KEY = 'alparo-sp-report-bale-pending-v1';
+  const REPORT_RESULT_KEY = 'alparo-sp-report-bale-result-v1';
+  const BALE_URL = 'https://web.bale.ai/chat?uid=6131962392';
+  const BALE_WINDOW_NAME = 'alparo-supervisor-report-bale-chat';
   const DETAIL_PATH = /^\/divisions\/sp\/reports\/\d+\/?$/;
   let reviewedAt = new Date();
   let observedPath = location.pathname;
@@ -35,6 +42,102 @@
     const text = cleanReportText(value);
     return !text || text === '-' || text === '—' ? notRecorded : text;
   };
+
+  function waitForElement(selector, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const find = () => document.querySelector(selector);
+      const existing = find();
+      if (existing) {
+        resolve(existing);
+        return;
+      }
+
+      const observer = new MutationObserver(() => {
+        const element = find();
+        if (!element) return;
+        window.clearTimeout(timeoutId);
+        observer.disconnect();
+        resolve(element);
+      });
+      const timeoutId = window.setTimeout(() => {
+        observer.disconnect();
+        reject(new Error(`زمان انتظار برای ${selector} تمام شد.`));
+      }, timeoutMs);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+    });
+  }
+
+  function initializeBaleReceiver() {
+    const isTargetChat = location.origin === 'https://web.bale.ai' &&
+      location.pathname === '/chat' &&
+      new URLSearchParams(location.search).get('uid') === '6131962392';
+    if (!isTargetChat) return false;
+
+    window.name = BALE_WINDOW_NAME;
+    let activeReportId = '';
+
+    async function receiveReport(payload) {
+      if (!payload || typeof payload.id !== 'string' || typeof payload.text !== 'string') return;
+      if (window.name !== BALE_WINDOW_NAME || document.visibilityState !== 'visible') return;
+      if (activeReportId === payload.id) return;
+      activeReportId = payload.id;
+
+      try {
+        const latest = await GM_getValue(PENDING_REPORT_KEY, null);
+        if (!latest || latest.id !== payload.id) return;
+        await GM_setValue(PENDING_REPORT_KEY, null);
+
+        const editor = await waitForElement('#editable-message-text[contenteditable="true"]', 45_000);
+        if (editor.textContent.trim()) {
+          throw new Error('کادر پیام از قبل متن دارد؛ برای جلوگیری از پاک‌شدن پیش‌نویس، گزارش ارسال نشد.');
+        }
+
+        editor.focus();
+        editor.textContent = payload.text;
+        editor.dispatchEvent(new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          data: payload.text,
+        }));
+
+        const sendButton = await waitForElement('[aria-label="send-button"]', 10_000);
+        const visibleSendButton = Array.from(document.querySelectorAll('[aria-label="send-button"]'))
+          .find(button => button.getClientRects().length > 0);
+        if (!visibleSendButton || sendButton.getAttribute('aria-disabled') === 'true') {
+          throw new Error('دکمهٔ ارسال در گفت‌وگو آماده نیست؛ متن گزارش در کادر پیام باقی ماند.');
+        }
+
+        visibleSendButton.click();
+        await GM_setValue(REPORT_RESULT_KEY, {
+          id: payload.id,
+          success: true,
+          message: 'گزارش برای ارسال در Bale ثبت شد.',
+        });
+      } catch (error) {
+        console.error('[پنل آمار آلپارو] ارسال گزارش در Bale ناموفق بود:', error);
+        await GM_setValue(REPORT_RESULT_KEY, {
+          id: payload.id,
+          success: false,
+          message: error.message || 'ارسال گزارش در Bale ناموفق بود.',
+        });
+      } finally {
+        activeReportId = '';
+      }
+    }
+
+    GM_addValueChangeListener(PENDING_REPORT_KEY, (_key, _oldValue, newValue) => {
+      receiveReport(newValue);
+    });
+
+    window.setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      const pending = await GM_getValue(PENDING_REPORT_KEY, null);
+      if (pending) receiveReport(pending);
+    }, 750);
+    return true;
+  }
+
+  if (initializeBaleReceiver()) return;
 
   function getTehranDateTime(date) {
     const parts = new Intl.DateTimeFormat('fa-IR-u-ca-persian-nu-latn', {
@@ -175,6 +278,42 @@
     }
   }
 
+  let activeSendId = '';
+  let sendTimeoutId = 0;
+  let sendButton = null;
+
+  async function sendReportToBale() {
+    const report = shadow.querySelector('#report').textContent;
+    const status = shadow.querySelector('#status');
+    activeSendId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    sendButton.disabled = true;
+    status.textContent = 'در حال بازکردن گفت‌وگوی Bale و آماده‌سازی ارسال…';
+
+    try {
+      const baleTab = window.open(BALE_URL, BALE_WINDOW_NAME);
+      if (!baleTab) {
+        throw new Error('بازکردن تب Bale مسدود شد؛ اجازهٔ بازشدن پنجرهٔ جدید را بدهید و دوباره تلاش کنید.');
+      }
+      baleTab.focus();
+      await GM_setValue(PENDING_REPORT_KEY, {
+        id: activeSendId,
+        text: report,
+        createdAt: Date.now(),
+      });
+      sendTimeoutId = window.setTimeout(() => {
+        if (!activeSendId) return;
+        status.textContent = 'هنوز نتیجهٔ ارسال از Bale دریافت نشده؛ وضعیت گفت‌وگو را بررسی کنید.';
+        activeSendId = '';
+        sendButton.disabled = false;
+      }, 50_000);
+    } catch (error) {
+      console.error('[پنل آمار آلپارو] شروع ارسال به Bale ناموفق بود:', error);
+      status.textContent = error.message || 'شروع ارسال گزارش در Bale ناموفق بود.';
+      activeSendId = '';
+      sendButton.disabled = false;
+    }
+  }
+
   function createPanel() {
     if (host || !DETAIL_PATH.test(location.pathname)) return;
     host = document.createElement('aside');
@@ -246,7 +385,10 @@
           user-select: text;
         }
         #actions { display: flex; gap: 8px; margin-top: 9px; }
-        #copy { flex: 1; padding: 8px 10px; color: #07131e; border: 0; background: linear-gradient(100deg, #70f4ff, #b79aff); font-weight: 700; }
+        #actions button { flex: 1; padding: 8px 10px; font-weight: 700; }
+        #copy { color: #07131e; border: 0; background: linear-gradient(100deg, #70f4ff, #b79aff); }
+        #send { color: #082018; border: 0; background: linear-gradient(100deg, #78f0bb, #8ee8ff); }
+        #actions button:disabled { opacity: .6; cursor: wait; }
         #status { min-height: 18px; margin: 7px 2px 0; color: #95dbe7; font-size: 10px; }
         .collapsed { width: min(230px, calc(100vw - 32px)) !important; }
         .collapsed #content { display: none; }
@@ -259,7 +401,10 @@
         </header>
         <div id="content">
           <pre id="report"></pre>
-          <div id="actions"><button id="copy" type="button">کپی گزارش</button></div>
+          <div id="actions">
+            <button id="copy" type="button">کپی گزارش</button>
+            <button id="send" type="button">ارسال گزارش</button>
+          </div>
           <div id="status" role="status" aria-live="polite"></div>
         </div>
       </section>`;
@@ -270,6 +415,15 @@
       setCollapsed(!shadow.querySelector('#panel').classList.contains('collapsed'));
     });
     shadow.querySelector('#copy').addEventListener('click', copyReport);
+    sendButton = shadow.querySelector('#send');
+    sendButton.addEventListener('click', sendReportToBale);
+    GM_addValueChangeListener(REPORT_RESULT_KEY, (_key, _oldValue, result) => {
+      if (!result || result.id !== activeSendId) return;
+      window.clearTimeout(sendTimeoutId);
+      shadow.querySelector('#status').textContent = result.message;
+      activeSendId = '';
+      sendButton.disabled = false;
+    });
     shadow.querySelector('#header').addEventListener('pointerdown', event => {
       if (event.button !== 0 || event.target.closest('button')) return;
       event.preventDefault();
