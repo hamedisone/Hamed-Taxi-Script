@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         پنل آمار آلپارو
 // @namespace    https://transportationdepartment.ir/
-// @version      1.3.0
+// @version      1.3.9
 // @description  ساخت گزارش فعالیت سوپروایزر از جزئیات گزارش SP
 // @match        https://transportationdepartment.ir/divisions/sp/reports/*
 // @match        https://bisim.gg/*
@@ -20,11 +20,55 @@
   const COLLAPSED_KEY = 'alparo-sp-report-panel-collapsed-v1';
   const PENDING_REPORT_KEY = 'alparo-sp-report-bisim-pending-v1';
   const REPORT_RESULT_KEY = 'alparo-sp-report-bisim-result-v1';
-  const BISIM_URL = 'https://bisim.gg/channels/67001924179730432/71325819338756096';
+  const BISIM_URL = 'https://bisim.gg/channels/68023669737136128/68023669737136130';
   const BISIM_WORKER_PARAM = 'alparo_report_worker';
   const BISIM_WORKER_SESSION_KEY = 'alparo-report-worker-id';
-  const BISIM_CHANNEL_PATH = '/channels/67001924179730432/71325819338756096';
+  const BISIM_CHANNEL_PATH = '/channels/68023669737136128/68023669737136130';
   const DETAIL_PATH = /^\/divisions\/sp\/reports\/\d+\/?$/;
+  const BISIM_FAST_STYLE_ID = 'alparo-bisim-fast-style';
+  let bisimFastPathRequested = false;
+
+  function installBisimFastPath() {
+    if (location.origin !== 'https://bisim.gg' || bisimFastPathRequested) return;
+    bisimFastPathRequested = true;
+
+    const style = document.createElement('style');
+    style.id = BISIM_FAST_STYLE_ID;
+    style.textContent = [
+      '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}',
+      '::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important;transition:none!important}',
+    ].join('');
+
+    const addEarlyConnections = parent => {
+      for (const href of ['https://api.bisim.gg', 'https://cdn.bisim.gg']) {
+        const link = document.createElement('link');
+        link.rel = 'preconnect';
+        link.href = href;
+        link.crossOrigin = 'anonymous';
+        parent.append(link);
+      }
+    };
+
+    const appendFastPath = () => {
+      const parent = document.head || document.documentElement;
+      if (!parent) return false;
+      addEarlyConnections(parent);
+      parent.append(style);
+      return true;
+    };
+
+    if (!appendFastPath()) {
+      const observer = new MutationObserver(() => {
+        if (appendFastPath()) observer.disconnect();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    }
+  }
+
+  if (location.origin === 'https://bisim.gg' && new URL(location.href).searchParams.has(BISIM_WORKER_PARAM)) {
+    installBisimFastPath();
+  }
+
   let reviewedAt = new Date();
   let observedPath = location.pathname;
   const digitMap = {
@@ -38,6 +82,10 @@
   let drag = null;
 
   const normalizeDigits = value => String(value || '').replace(/[۰-۹٠-٩]/g, digit => digitMap[digit]);
+  const normalizeBisimText = value => String(value || '')
+    .replace(/[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0E\uFE0F\u200D\u20E3]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   const cleanText = node => (node?.textContent || '').replace(/\s+/g, ' ').trim();
   const cleanReportText = value => String(value || '').replace(/#/g, '').replace(/\s+/g, ' ').trim();
   const notRecorded = 'تا لحظه بررسی ثبت نشده بود';
@@ -53,19 +101,73 @@
   function findBisimComposer() {
     const editors = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
       .filter(element => isVisible(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true');
-    const messageEditor = editors.find(element =>
-      /message|chat|composer|پیام|گفت.?وگو/i.test([
-        element.getAttribute('aria-label'),
-        element.getAttribute('placeholder'),
-        element.getAttribute('data-placeholder'),
-        element.getAttribute('data-testid'),
-      ].filter(Boolean).join(' ')),
-    );
-    return messageEditor || (editors.length === 1 ? editors[0] : null);
+    return editors.find(element => {
+      const label = element.getAttribute('aria-label') || '';
+      return element.id === 'editable-message-text'
+        || label.startsWith('پیام به')
+        || /^(?:editable-message-text|message-composer)$/i.test(label)
+        || isBisimEditMode(element);
+    }) || null;
+  }
+
+  function isBisimPageReady(editor) {
+    return location.origin === 'https://bisim.gg'
+      && location.pathname === BISIM_CHANNEL_PATH
+      && isVisible(editor);
+  }
+
+  function waitForBisimComposerReady(timeoutMs) {
+    return new Promise(resolve => {
+      let finished = false;
+      const observer = new MutationObserver(check);
+      const interval = window.setInterval(check, 300);
+      const timeout = window.setTimeout(() => finish(null), timeoutMs);
+
+      function finish(editor) {
+        if (finished) return;
+        finished = true;
+        observer.disconnect();
+        window.clearInterval(interval);
+        window.clearTimeout(timeout);
+        resolve(editor);
+      }
+
+      function check() {
+        const editor = findBisimComposer();
+        if (editor && isBisimPageReady(editor)) finish(editor);
+      }
+
+      observer.observe(document.documentElement || document, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      check();
+    });
+  }
+
+  function isBisimEditMode(editor) {
+    const label = editor.getAttribute('aria-label') || '';
+    if (/\bedit(?:ing)?\b|ویرایش/i.test(label)) return true;
+    if (editor.closest('[data-message-id], [data-editing-message], [data-mode="edit"]')) return true;
+
+    let ancestor = editor.parentElement;
+    for (let depth = 0; ancestor && depth < 5; depth += 1, ancestor = ancestor.parentElement) {
+      const editControl = Array.from(ancestor.querySelectorAll('button, [role="button"]')).some(control =>
+        /^(?:cancel edit|save edit|لغو ویرایش|ذخیره تغییرات)$/i.test([
+          control.getAttribute('aria-label'),
+          control.getAttribute('title'),
+          control.textContent,
+        ].filter(Boolean).join(' ').trim()),
+      );
+      if (editControl) return true;
+    }
+    return false;
   }
 
   function findBisimSendButton(editor) {
     const selectors = [
+      'button[aria-label="ارسال"][title="ارسال"]:not(:disabled)',
       'button[type="submit"]:not(:disabled)',
       '[aria-label*="send" i]:not([aria-disabled="true"])',
       '[aria-label*="ارسال"]:not([aria-disabled="true"])',
@@ -76,8 +178,12 @@
       '[role="button"][aria-label*="ارسال"]:not([aria-disabled="true"])',
     ];
     const form = editor.closest('form');
-    const nearby = editor.parentElement?.parentElement?.parentElement;
-    for (const root of [form, nearby]) {
+    const roots = [form];
+    let ancestor = editor.parentElement;
+    for (let depth = 0; ancestor && depth < 6; depth += 1, ancestor = ancestor.parentElement) {
+      roots.push(ancestor);
+    }
+    for (const root of new Set(roots)) {
       if (!root) continue;
       for (const selector of selectors) {
         const button = Array.from(root.querySelectorAll(selector)).find(isVisible);
@@ -87,9 +193,37 @@
     return null;
   }
 
-  function looksLikeBisimLoginPage() {
-    const hasPhoneField = Boolean(document.querySelector('input[type="tel"], input[name*="phone" i]'));
-    return hasPhoneField || /ورود یا ثبت.?نام|log in|sign in/i.test(document.body?.innerText || '');
+  function waitForBisimSendButton(editor, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const find = () => {
+        const button = findBisimSendButton(editor);
+        return button && button.getAttribute('aria-disabled') !== 'true' && !button.disabled
+          ? button
+          : null;
+      };
+      const existing = find();
+      if (existing) {
+        resolve(existing);
+        return;
+      }
+
+      const observer = new MutationObserver(() => {
+        const button = find();
+        if (!button) return;
+        window.clearTimeout(timeoutId);
+        observer.disconnect();
+        resolve(button);
+      });
+      const timeoutId = window.setTimeout(() => {
+        observer.disconnect();
+        reject(new Error('دکمهٔ ارسال بی‌سیم پس از واردکردن متن آماده نشد؛ متن در کادر باقی ماند.'));
+      }, timeoutMs);
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+      });
+    });
   }
 
   function setBisimResult(id, state, message) {
@@ -102,37 +236,61 @@
     let workerId = url.searchParams.get(BISIM_WORKER_PARAM);
     try {
       workerId = workerId || sessionStorage.getItem(BISIM_WORKER_SESSION_KEY);
-      if (!workerId) return true;
+    } catch (error) {
+      console.warn('[پنل آمار آلپارو] شناسه تب پس‌زمینه از sessionStorage خوانده نشد:', error);
+    }
+    if (!workerId) return true;
+    try {
       sessionStorage.setItem(BISIM_WORKER_SESSION_KEY, workerId);
     } catch (error) {
-      console.warn('[پنل آمار آلپارو] شناسه تب پس‌زمینه در بی‌سیم ذخیره نشد:', error);
-      return true;
+      console.warn('[پنل آمار آلپارو] شناسه تب پس‌زمینه در sessionStorage ذخیره نشد؛ ادامه با شناسه URL:', error);
     }
 
-    const motionStyle = document.createElement('style');
-    motionStyle.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}';
-    const appendMotionStyle = () => {
-      const parent = document.head || document.documentElement;
-      if (!parent) return false;
-      parent.append(motionStyle);
-      return true;
-    };
-    if (!appendMotionStyle()) {
-      const styleObserver = new MutationObserver(() => {
-        if (appendMotionStyle()) styleObserver.disconnect();
-      });
-      styleObserver.observe(document, { childList: true, subtree: true });
-    }
+    installBisimFastPath();
 
     let pendingPayload = null;
     let processing = false;
     let retryTimer = 0;
+    let payloadPollTimer = 0;
+    let retryPayloadAfterProcess = false;
     let lastStatus = '';
+    const attemptedPayloadIds = new Set();
+    const receiverStartedAt = Date.now();
+
+    try {
+      Promise.resolve(setBisimResult(workerId, 'receiver-ready', 'اسکریپت بی‌سیم فعال است؛ درخواست گزارش را دریافت می‌کنم…'))
+        .catch(error => console.error('[پنل آمار آلپارو] handshake بی‌سیم ناموفق بود:', error));
+    } catch (error) {
+      console.error('[پنل آمار آلپارو] handshake بی‌سیم ناموفق بود:', error);
+    }
 
     function scheduleRetry() {
       window.clearTimeout(retryTimer);
       if (!pendingPayload) return;
       retryTimer = window.setTimeout(processPendingReport, 1800);
+    }
+
+    function schedulePayloadPoll(delay = 1000) {
+      window.clearTimeout(payloadPollTimer);
+      if (pendingPayload || processing || attemptedPayloadIds.has(workerId)
+        || Date.now() - receiverStartedAt >= 900_000) return;
+      payloadPollTimer = window.setTimeout(pollPendingReport, delay);
+    }
+
+    async function pollPendingReport() {
+      payloadPollTimer = 0;
+      if (pendingPayload || processing || attemptedPayloadIds.has(workerId)) return;
+      try {
+        const payload = await GM_getValue(PENDING_REPORT_KEY, null);
+        if (payload && payload.id === workerId) {
+          pendingPayload = payload;
+          processPendingReport();
+          return;
+        }
+      } catch (error) {
+        console.error('[پنل آمار آلپارو] بررسی درخواست بی‌سیم ناموفق بود:', error);
+      }
+      schedulePayloadPoll(1000);
     }
 
     async function publishStatus(payload, state, message) {
@@ -142,24 +300,61 @@
       await setBisimResult(payload.id, state, message);
     }
 
-    function waitForComposerClear(editor, timeoutMs) {
+    function findBisimReportRows(report) {
+      const expectedText = normalizeBisimText(report);
+      if (!expectedText) return [];
+      const messageRows = document.querySelectorAll('.group.relative.select-text');
+      const rows = messageRows.length
+        ? Array.from(messageRows)
+        : Array.from(document.querySelectorAll('[data-message-id]'));
+      return rows.filter(row => normalizeBisimText(row.innerText || '').includes(expectedText));
+    }
+
+    function isBisimReportMarkedFailed(row) {
+      if (/ارسال نشد|failed to send/i.test(row.innerText || '')) return true;
+      return Array.from(row.querySelectorAll('button, [role="button"]')).some(button =>
+        /^(?:تلاش دوباره|retry)$/i.test([
+          button.getAttribute('aria-label'),
+          button.getAttribute('title'),
+          button.textContent,
+        ].filter(Boolean).join(' ').trim()),
+      );
+    }
+
+    function waitForBisimDelivery(editor, report, previousRowCount, timeoutMs) {
       return new Promise(resolve => {
         let finished = false;
+        let stableSince = 0;
         const observer = new MutationObserver(check);
-        const interval = window.setInterval(check, 250);
-        const timeout = window.setTimeout(() => finish(false), timeoutMs);
+        const interval = window.setInterval(check, 500);
+        const timeout = window.setTimeout(() => finish('unknown'), timeoutMs);
 
-        function finish(cleared) {
+        function finish(result) {
           if (finished) return;
           finished = true;
           observer.disconnect();
           window.clearInterval(interval);
           window.clearTimeout(timeout);
-          resolve(cleared);
+          resolve(result);
         }
 
         function check() {
-          if (!editor.isConnected || !(editor.value || editor.textContent || '').trim()) finish(true);
+          const rows = findBisimReportRows(report);
+          const row = rows.length > previousRowCount ? rows[rows.length - 1] : null;
+          if (!row) {
+            stableSince = 0;
+            return;
+          }
+          if (isBisimReportMarkedFailed(row)) {
+            finish('failed');
+            return;
+          }
+          if (editor.isConnected && (editor.value || editor.textContent || '').trim()) {
+            stableSince = 0;
+            return;
+          }
+          if (!stableSince) stableSince = Date.now();
+          if (Date.now() - stableSince >= 2_000) finish('sent');
         }
 
         observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
@@ -169,13 +364,14 @@
 
     async function processPendingReport() {
       const payload = pendingPayload;
-      if (!payload || processing || payload.id !== workerId) return;
+      if (!payload || processing || payload.id !== workerId || attemptedPayloadIds.has(payload.id)) return;
       processing = true;
 
       try {
         const latest = await GM_getValue(PENDING_REPORT_KEY, null);
         if (!latest || latest.id !== payload.id) {
           pendingPayload = null;
+          retryPayloadAfterProcess = !latest;
           return;
         }
         if (!Number.isFinite(payload.createdAt) || Date.now() - payload.createdAt > 900_000) {
@@ -185,23 +381,32 @@
           return;
         }
 
+        await publishStatus(payload, 'receiver-ready', 'اسکریپت بی‌سیم فعال است؛ کادر پیام را پیدا می‌کنم…');
+
         if (location.pathname !== BISIM_CHANNEL_PATH) {
-          await publishStatus(payload, 'waiting-login', 'تب بی‌سیم در پس‌زمینه منتظر ورود و بازگشت به کانال هدف است.');
+          await publishStatus(payload, 'waiting-channel', 'در انتظار بازشدن نشانی کانال مقصد…');
           scheduleRetry();
           return;
         }
 
-        const editor = findBisimComposer();
-        if (!editor) {
-          const state = looksLikeBisimLoginPage() ? 'waiting-login' : 'waiting-channel';
-          const message = state === 'waiting-login'
-            ? 'ورود به بی‌سیم لازم است؛ به تب پس‌زمینه بروید و وارد شوید.'
-            : 'در انتظار بارگذاری کادر پیام کانال بی‌سیم…';
-          await publishStatus(payload, state, message);
-          scheduleRetry();
-          return;
+        let editor = findBisimComposer();
+        if (!editor || !isBisimPageReady(editor)) {
+          await publishStatus(payload, 'waiting-channel', 'در انتظار بازشدن کانال مقصد و کادر پیام بی‌سیم…');
+          editor = await waitForBisimComposerReady(90_000);
+          if (!editor) {
+            pendingPayload = null;
+            await GM_setValue(PENDING_REPORT_KEY, null);
+            await publishStatus(payload, 'failed', 'کانال مقصد یا کادر پیام بی‌سیم تا ۹۰ ثانیه باز نشد.');
+            return;
+          }
         }
 
+        if (isBisimEditMode(editor)) {
+          pendingPayload = null;
+          await GM_setValue(PENDING_REPORT_KEY, null);
+          await publishStatus(payload, 'failed', 'حالت ویرایش پیام فعال است؛ ویرایش را لغو کنید و دوباره از کادر پیام کانال ارسال کنید.');
+          return;
+        }
         if ((editor.value || editor.textContent || '').trim()) {
           pendingPayload = null;
           await GM_setValue(PENDING_REPORT_KEY, null);
@@ -213,42 +418,46 @@
         window.clearTimeout(retryTimer);
         await GM_setValue(PENDING_REPORT_KEY, null);
         editor.focus();
+        attemptedPayloadIds.add(payload.id);
         if (editor.isContentEditable) {
-          const inserted = document.execCommand('insertText', false, payload.text);
-          if (!inserted) editor.textContent = payload.text;
+          const clipboardData = new DataTransfer();
+          clipboardData.setData('text/plain', payload.text);
+          editor.dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData,
+            bubbles: true,
+            cancelable: true,
+          }));
         } else {
           const prototype = editor instanceof HTMLTextAreaElement
             ? HTMLTextAreaElement.prototype
             : HTMLInputElement.prototype;
           Object.getOwnPropertyDescriptor(prototype, 'value').set.call(editor, payload.text);
-        }
-        editor.dispatchEvent(new InputEvent('input', {
-          bubbles: true,
-          inputType: 'insertText',
-          data: payload.text,
-        }));
-
-        if (!((editor.value || editor.textContent || '').includes(payload.text))) {
-          throw new Error('متن گزارش در کادر پیام قرار نگرفت؛ ارسال انجام نشد.');
-        }
-        const sendButton = findBisimSendButton(editor);
-        if (sendButton && sendButton.getAttribute('aria-disabled') !== 'true' && !sendButton.disabled) {
-          sendButton.click();
-        } else {
-          editor.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'Enter',
-            code: 'Enter',
-            keyCode: 13,
-            which: 13,
+          editor.dispatchEvent(new InputEvent('input', {
             bubbles: true,
-            cancelable: true,
+            inputType: 'insertText',
+            data: payload.text,
           }));
         }
-
-        if (await waitForComposerClear(editor, 8000)) {
+        const sendButton = await waitForBisimSendButton(editor, 10_000);
+        if (!editor.isConnected || isBisimEditMode(editor)) {
+          throw new Error('حالت ویرایش پیام فعال شد؛ برای جلوگیری از تغییر پیام قبلی، گزارشی ارسال نشد.');
+        }
+        const editorText = normalizeBisimText(editor.value || editor.innerText || editor.textContent);
+        const expectedText = normalizeBisimText(payload.text);
+        if (editorText !== expectedText) {
+          throw new Error('کادر پیام دقیقاً شامل متن گزارش نیست؛ برای جلوگیری از ارسال متن اضافه، ارسال انجام نشد.');
+        }
+        const previousRowCount = findBisimReportRows(payload.text).length;
+        sendButton.click();
+        await publishStatus(payload, 'sending', 'گزارش ثبت شده؛ در انتظار تأیید بی‌سیم هستم…');
+        const delivery = await waitForBisimDelivery(editor, payload.text, previousRowCount, 60_000);
+        if (delivery === 'sent') {
           await publishStatus(payload, 'sent', 'پیام در بی‌سیم ارسال شد؛ تب پس‌زمینه بسته می‌شود.');
         } else {
-          await publishStatus(payload, 'failed', 'ارسال تأیید نشد؛ تب بی‌سیم باز مانده تا وضعیت را بررسی کنید.');
+          const message = delivery === 'failed'
+            ? 'بی‌سیم پیام را ارسال‌نشده اعلام کرد؛ اتصال را بررسی کنید و در صورت نیاز دوباره تلاش کنید.'
+            : 'پاسخ قطعی از بی‌سیم دریافت نشد؛ برای جلوگیری از ارسال تکراری، تب باز می‌ماند تا وضعیت را بررسی کنید.';
+          await publishStatus(payload, 'failed', message);
         }
       } catch (error) {
         console.error('[پنل آمار آلپارو] ارسال گزارش در بی‌سیم ناموفق بود:', error);
@@ -257,27 +466,31 @@
         await publishStatus(payload, 'failed', error.message || 'ارسال گزارش در بی‌سیم ناموفق بود.');
       } finally {
         processing = false;
+        if (retryPayloadAfterProcess) {
+          retryPayloadAfterProcess = false;
+          schedulePayloadPoll(500);
+        }
       }
     }
 
-    GM_addValueChangeListener(PENDING_REPORT_KEY, (_key, _oldValue, newValue) => {
-      if (!newValue) {
-        pendingPayload = null;
-        window.clearTimeout(retryTimer);
-        return;
-      }
-      if (newValue.id !== workerId) return;
-      pendingPayload = newValue;
-      processPendingReport();
-    });
+    try {
+      GM_addValueChangeListener(PENDING_REPORT_KEY, (_key, _oldValue, newValue) => {
+        if (!newValue) {
+          pendingPayload = null;
+          window.clearTimeout(retryTimer);
+          schedulePayloadPoll();
+          return;
+        }
+        if (newValue.id !== workerId) return;
+        window.clearTimeout(payloadPollTimer);
+        pendingPayload = newValue;
+        processPendingReport();
+      });
+    } catch (error) {
+      console.error('[پنل آمار آلپارو] ثبت listener بی‌سیم ناموفق بود؛ polling ادامه دارد:', error);
+    }
 
-    GM_getValue(PENDING_REPORT_KEY, null).then(payload => {
-      if (!payload || payload.id !== workerId) return;
-      pendingPayload = payload;
-      processPendingReport();
-    }).catch(error => {
-      console.error('[پنل آمار آلپارو] خواندن درخواست ارسال ناموفق بود:', error);
-    });
+    schedulePayloadPoll(0);
     return true;
   }
 
@@ -430,13 +643,40 @@
 
   let activeSendId = '';
   let sendTimeoutId = 0;
+  let receiverHandshakeTimeoutId = 0;
+  let resultPollTimerId = 0;
+  let receiverResponded = false;
+  let reportSentToBisim = false;
   let sendButton = null;
   let bisimTabHandle = null;
 
+  function scheduleBisimResultPoll(delay = 1_000) {
+    window.clearTimeout(resultPollTimerId);
+    if (!activeSendId) return;
+    resultPollTimerId = window.setTimeout(pollBisimResult, delay);
+  }
+
+  async function pollBisimResult() {
+    resultPollTimerId = 0;
+    const requestId = activeSendId;
+    if (!requestId) return;
+    try {
+      const result = await GM_getValue(REPORT_RESULT_KEY, null);
+      if (activeSendId !== requestId) return;
+      handleBisimResult(result);
+    } catch (error) {
+      console.warn('[پنل آمار آلپارو] بررسی نتیجهٔ بی‌سیم ناموفق بود:', error);
+    }
+    if (activeSendId === requestId) scheduleBisimResultPoll();
+  }
+
   async function sendReportToBisim() {
+    if (reportSentToBisim || activeSendId) return;
     const report = shadow.querySelector('#report').textContent;
     const status = shadow.querySelector('#status');
     activeSendId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    receiverResponded = false;
+    window.clearTimeout(receiverHandshakeTimeoutId);
     sendButton.disabled = true;
     status.textContent = 'در حال بازکردن کانال بی‌سیم؛ اگر لازم بود وارد حساب شوید…';
 
@@ -456,6 +696,12 @@
         text: report,
         createdAt: Date.now(),
       });
+      scheduleBisimResultPoll();
+      const requestId = activeSendId;
+      receiverHandshakeTimeoutId = window.setTimeout(() => {
+        if (activeSendId !== requestId || receiverResponded) return;
+        status.textContent = 'تب بی‌سیم باز شد، اما اسکریپت Tampermonkey در آن پاسخ نداد؛ فعال‌بودن userscript روی bisim.gg و مجوز اجرای سایت را بررسی کنید.';
+      }, 20_000);
       sendTimeoutId = window.setTimeout(() => {
         if (!activeSendId) return;
         status.textContent = 'هنوز نتیجه‌ای از بی‌سیم دریافت نشده؛ اگر ورود لازم است، به تب پس‌زمینهٔ بی‌سیم بروید.';
@@ -463,14 +709,49 @@
           console.warn('[پنل آمار آلپارو] پاک‌کردن درخواست منقضی‌شده ناموفق بود:', error);
         });
         activeSendId = '';
+        window.clearTimeout(receiverHandshakeTimeoutId);
+        window.clearTimeout(resultPollTimerId);
         sendButton.disabled = false;
       }, 900_000);
     } catch (error) {
       console.error('[پنل آمار آلپارو] شروع ارسال به بی‌سیم ناموفق بود:', error);
       status.textContent = error.message || 'شروع ارسال گزارش در بی‌سیم ناموفق بود.';
       activeSendId = '';
+      window.clearTimeout(receiverHandshakeTimeoutId);
+      window.clearTimeout(resultPollTimerId);
       sendButton.disabled = false;
     }
+  }
+
+  function handleBisimResult(result) {
+    if (!result || result.id !== activeSendId) return;
+    shadow.querySelector('#status').textContent = result.message;
+    receiverResponded = true;
+    window.clearTimeout(receiverHandshakeTimeoutId);
+    if (result.state !== 'sent' && result.state !== 'failed') return;
+
+    window.clearTimeout(sendTimeoutId);
+    window.clearTimeout(resultPollTimerId);
+    if (result.state === 'sent') {
+      reportSentToBisim = true;
+      sendButton.textContent = 'ارسال شد به بیسیم';
+      sendButton.disabled = true;
+      if (bisimTabHandle) {
+        const tabToClose = bisimTabHandle;
+        bisimTabHandle = null;
+        window.setTimeout(() => {
+          try {
+            tabToClose.close();
+          } catch (error) {
+            console.warn('[پنل آمار آلپارو] بستن تب پس‌زمینهٔ بی‌سیم ناموفق بود:', error);
+          }
+        }, 1500);
+      }
+    } else {
+      sendButton.textContent = 'ارسال به بی‌سیم';
+      sendButton.disabled = false;
+    }
+    activeSendId = '';
   }
 
   function createPanel() {
@@ -577,23 +858,7 @@
     sendButton = shadow.querySelector('#send');
     sendButton.addEventListener('click', sendReportToBisim);
     GM_addValueChangeListener(REPORT_RESULT_KEY, (_key, _oldValue, result) => {
-      if (!result || result.id !== activeSendId) return;
-      shadow.querySelector('#status').textContent = result.message;
-      if (result.state !== 'sent' && result.state !== 'failed') return;
-      window.clearTimeout(sendTimeoutId);
-      if (result.state === 'sent' && bisimTabHandle) {
-        const tabToClose = bisimTabHandle;
-        bisimTabHandle = null;
-        window.setTimeout(() => {
-          try {
-            tabToClose.close();
-          } catch (error) {
-            console.warn('[پنل آمار آلپارو] بستن تب پس‌زمینهٔ بی‌سیم ناموفق بود:', error);
-          }
-        }, 1500);
-      }
-      activeSendId = '';
-      sendButton.disabled = false;
+      handleBisimResult(result);
     });
     shadow.querySelector('#header').addEventListener('pointerdown', event => {
       if (event.button !== 0 || event.target.closest('button')) return;
