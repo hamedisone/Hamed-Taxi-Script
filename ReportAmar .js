@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         پنل آمار آلپارو
 // @namespace    https://transportationdepartment.ir/
-// @version      1.2.0
+// @version      1.3.0
 // @description  ساخت گزارش فعالیت سوپروایزر از جزئیات گزارش SP
 // @match        https://transportationdepartment.ir/divisions/sp/reports/*
 // @match        https://bisim.gg/*
-// @run-at       document-idle
+// @run-at       document-start
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
@@ -20,10 +20,10 @@
   const COLLAPSED_KEY = 'alparo-sp-report-panel-collapsed-v1';
   const PENDING_REPORT_KEY = 'alparo-sp-report-bisim-pending-v1';
   const REPORT_RESULT_KEY = 'alparo-sp-report-bisim-result-v1';
-  const BISIM_URL = 'https://bisim.gg/channels/68023669737136128/68023669737136130';
+  const BISIM_URL = 'https://bisim.gg/channels/67001924179730432/71325819338756096';
   const BISIM_WORKER_PARAM = 'alparo_report_worker';
   const BISIM_WORKER_SESSION_KEY = 'alparo-report-worker-id';
-  const BISIM_CHANNEL_PATH = '/channels/68023669737136128/68023669737136130';
+  const BISIM_CHANNEL_PATH = '/channels/67001924179730432/71325819338756096';
   const DETAIL_PATH = /^\/divisions\/sp\/reports\/\d+\/?$/;
   let reviewedAt = new Date();
   let observedPath = location.pathname;
@@ -110,8 +110,19 @@
     }
 
     const motionStyle = document.createElement('style');
-    motionStyle.textContent = '*,*::before,*::after{animation-duration:0s!important;transition-duration:0s!important;scroll-behavior:auto!important}';
-    (document.head || document.documentElement).append(motionStyle);
+    motionStyle.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}';
+    const appendMotionStyle = () => {
+      const parent = document.head || document.documentElement;
+      if (!parent) return false;
+      parent.append(motionStyle);
+      return true;
+    };
+    if (!appendMotionStyle()) {
+      const styleObserver = new MutationObserver(() => {
+        if (appendMotionStyle()) styleObserver.disconnect();
+      });
+      styleObserver.observe(document, { childList: true, subtree: true });
+    }
 
     let pendingPayload = null;
     let processing = false;
@@ -635,13 +646,21 @@
     }
   }
 
-  let refreshTimer = 0;
-  const observer = new MutationObserver(() => {
-    window.clearTimeout(refreshTimer);
-    refreshTimer = window.setTimeout(refreshPanel, 150);
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-  window.addEventListener('popstate', refreshPanel);
-  document.addEventListener('turbo:load', refreshPanel);
-  refreshPanel();
+  function initializeReportPanel() {
+    let refreshTimer = 0;
+    const observer = new MutationObserver(() => {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(refreshPanel, 150);
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener('popstate', refreshPanel);
+    document.addEventListener('turbo:load', refreshPanel);
+    refreshPanel();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initializeReportPanel, { once: true });
+  } else {
+    initializeReportPanel();
+  }
 })();
