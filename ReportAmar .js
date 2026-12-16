@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         پنل آمار آلپارو
 // @namespace    https://transportationdepartment.ir/
-// @version      1.3.9
+// @version      1.3.10
 // @description  ساخت گزارش فعالیت سوپروایزر از جزئیات گزارش SP
 // @match        https://transportationdepartment.ir/divisions/sp/reports/*
 // @match        https://bisim.gg/*
@@ -324,7 +324,6 @@
     function waitForBisimDelivery(editor, report, previousRowCount, timeoutMs) {
       return new Promise(resolve => {
         let finished = false;
-        let stableSince = 0;
         const observer = new MutationObserver(check);
         const interval = window.setInterval(check, 500);
         const timeout = window.setTimeout(() => finish('unknown'), timeoutMs);
@@ -342,7 +341,6 @@
           const rows = findBisimReportRows(report);
           const row = rows.length > previousRowCount ? rows[rows.length - 1] : null;
           if (!row) {
-            stableSince = 0;
             return;
           }
           if (isBisimReportMarkedFailed(row)) {
@@ -350,11 +348,9 @@
             return;
           }
           if (editor.isConnected && (editor.value || editor.textContent || '').trim()) {
-            stableSince = 0;
             return;
           }
-          if (!stableSince) stableSince = Date.now();
-          if (Date.now() - stableSince >= 2_000) finish('sent');
+          finish('sent');
         }
 
         observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
@@ -453,6 +449,7 @@
         const delivery = await waitForBisimDelivery(editor, payload.text, previousRowCount, 60_000);
         if (delivery === 'sent') {
           await publishStatus(payload, 'sent', 'پیام در بی‌سیم ارسال شد؛ تب پس‌زمینه بسته می‌شود.');
+          window.setTimeout(() => window.close(), 500);
         } else {
           const message = delivery === 'failed'
             ? 'بی‌سیم پیام را ارسال‌نشده اعلام کرد؛ اتصال را بررسی کنید و در صورت نیاز دوباره تلاش کنید.'
@@ -631,21 +628,16 @@
 
   async function copyReport() {
     const report = shadow.querySelector('#report').textContent;
-    const status = shadow.querySelector('#status');
     try {
       await navigator.clipboard.writeText(report);
-      status.textContent = 'گزارش کپی شد.';
     } catch (error) {
       console.warn('[پنل آمار آلپارو] کپی گزارش ناموفق بود:', error);
-      status.textContent = 'کپی خودکار انجام نشد؛ متن گزارش را دستی انتخاب کنید.';
     }
   }
 
   let activeSendId = '';
   let sendTimeoutId = 0;
-  let receiverHandshakeTimeoutId = 0;
   let resultPollTimerId = 0;
-  let receiverResponded = false;
   let reportSentToBisim = false;
   let sendButton = null;
   let bisimTabHandle = null;
@@ -673,12 +665,9 @@
   async function sendReportToBisim() {
     if (reportSentToBisim || activeSendId) return;
     const report = shadow.querySelector('#report').textContent;
-    const status = shadow.querySelector('#status');
     activeSendId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    receiverResponded = false;
-    window.clearTimeout(receiverHandshakeTimeoutId);
     sendButton.disabled = true;
-    status.textContent = 'در حال بازکردن کانال بی‌سیم؛ اگر لازم بود وارد حساب شوید…';
+    sendButton.textContent = 'در حال ارسال…';
 
     try {
       const workerUrl = new URL(BISIM_URL);
@@ -697,27 +686,20 @@
         createdAt: Date.now(),
       });
       scheduleBisimResultPoll();
-      const requestId = activeSendId;
-      receiverHandshakeTimeoutId = window.setTimeout(() => {
-        if (activeSendId !== requestId || receiverResponded) return;
-        status.textContent = 'تب بی‌سیم باز شد، اما اسکریپت Tampermonkey در آن پاسخ نداد؛ فعال‌بودن userscript روی bisim.gg و مجوز اجرای سایت را بررسی کنید.';
-      }, 20_000);
       sendTimeoutId = window.setTimeout(() => {
         if (!activeSendId) return;
-        status.textContent = 'هنوز نتیجه‌ای از بی‌سیم دریافت نشده؛ اگر ورود لازم است، به تب پس‌زمینهٔ بی‌سیم بروید.';
         GM_setValue(PENDING_REPORT_KEY, null).catch(error => {
           console.warn('[پنل آمار آلپارو] پاک‌کردن درخواست منقضی‌شده ناموفق بود:', error);
         });
         activeSendId = '';
-        window.clearTimeout(receiverHandshakeTimeoutId);
         window.clearTimeout(resultPollTimerId);
+        sendButton.textContent = 'ارسال به بی‌سیم';
         sendButton.disabled = false;
       }, 900_000);
     } catch (error) {
       console.error('[پنل آمار آلپارو] شروع ارسال به بی‌سیم ناموفق بود:', error);
-      status.textContent = error.message || 'شروع ارسال گزارش در بی‌سیم ناموفق بود.';
+      sendButton.textContent = 'ارسال به بی‌سیم';
       activeSendId = '';
-      window.clearTimeout(receiverHandshakeTimeoutId);
       window.clearTimeout(resultPollTimerId);
       sendButton.disabled = false;
     }
@@ -725,9 +707,6 @@
 
   function handleBisimResult(result) {
     if (!result || result.id !== activeSendId) return;
-    shadow.querySelector('#status').textContent = result.message;
-    receiverResponded = true;
-    window.clearTimeout(receiverHandshakeTimeoutId);
     if (result.state !== 'sent' && result.state !== 'failed') return;
 
     window.clearTimeout(sendTimeoutId);
@@ -745,7 +724,7 @@
           } catch (error) {
             console.warn('[پنل آمار آلپارو] بستن تب پس‌زمینهٔ بی‌سیم ناموفق بود:', error);
           }
-        }, 1500);
+        }, 500);
       }
     } else {
       sendButton.textContent = 'ارسال به بی‌سیم';
@@ -829,7 +808,6 @@
         #copy { color: #07131e; border: 0; background: linear-gradient(100deg, #70f4ff, #b79aff); }
         #send { color: #251900; border: 0; background: linear-gradient(100deg, #ffe45c, #f7bd28); }
         #actions button:disabled { opacity: .6; cursor: wait; }
-        #status { min-height: 18px; margin: 7px 2px 0; color: #95dbe7; font-size: 10px; }
         .collapsed { width: min(230px, calc(100vw - 32px)) !important; }
         .collapsed #content { display: none; }
         @media (max-width: 480px) { :host { left: 8px; bottom: 8px; } }
@@ -845,7 +823,6 @@
             <button id="copy" type="button">کپی گزارش</button>
             <button id="send" type="button">ارسال به بی‌سیم</button>
           </div>
-          <div id="status" role="status" aria-live="polite"></div>
         </div>
       </section>`;
 
