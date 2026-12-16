@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         پنل آمار آلپارو
 // @namespace    https://transportationdepartment.ir/
-// @version      1.3.10
+// @version      1.3.11
 // @description  ساخت گزارش فعالیت سوپروایزر از جزئیات گزارش SP
 // @match        https://transportationdepartment.ir/divisions/sp/reports/*
 // @match        https://bisim.gg/*
@@ -20,10 +20,10 @@
   const COLLAPSED_KEY = 'alparo-sp-report-panel-collapsed-v1';
   const PENDING_REPORT_KEY = 'alparo-sp-report-bisim-pending-v1';
   const REPORT_RESULT_KEY = 'alparo-sp-report-bisim-result-v1';
-  const BISIM_URL = 'https://bisim.gg/channels/68023669737136128/68023669737136130';
+  const BISIM_URL = 'https://bisim.gg/channels/67001924179730432/71325819338756096';
   const BISIM_WORKER_PARAM = 'alparo_report_worker';
   const BISIM_WORKER_SESSION_KEY = 'alparo-report-worker-id';
-  const BISIM_CHANNEL_PATH = '/channels/68023669737136128/68023669737136130';
+  const BISIM_CHANNEL_PATH = '/channels/67001924179730432/71325819338756096';
   const DETAIL_PATH = /^\/divisions\/sp\/reports\/\d+\/?$/;
   const BISIM_FAST_STYLE_ID = 'alparo-bisim-fast-style';
   let bisimFastPathRequested = false;
