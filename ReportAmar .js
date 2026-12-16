@@ -19,9 +19,9 @@
   const COLLAPSED_KEY = 'alparo-sp-report-panel-collapsed-v1';
   const PENDING_REPORT_KEY = 'alparo-sp-report-bisim-pending-v1';
   const REPORT_RESULT_KEY = 'alparo-sp-report-bisim-result-v1';
-  const BISIM_URL = 'https://bisim.gg/channels/67001924179730432/71325819338756096';
+  const BISIM_URL = 'https://bisim.gg/channels/68023669737136128/68023669737136130';
   const BISIM_WINDOW_NAME = 'alparo-supervisor-report-bisim-channel';
-  const BISIM_CHANNEL_PATH = '/channels/67001924179730432/71325819338756096';
+  const BISIM_CHANNEL_PATH = '/channels/68023669737136128/68023669737136130';
   const DETAIL_PATH = /^\/divisions\/sp\/reports\/\d+\/?$/;
   let reviewedAt = new Date();
   let observedPath = location.pathname;
