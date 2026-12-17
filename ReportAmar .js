@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         پنل آمار آلپارو
 // @namespace    https://transportationdepartment.ir/
-// @version      1.3.18
+// @version      1.3.19
 // @description  ساخت گزارش فعالیت سوپروایزر از جزئیات گزارش SP
 // @match        https://transportationdepartment.ir/divisions/sp/reports/*
 // @match        https://bisim.gg/*
@@ -556,8 +556,8 @@
     const reviewed = getTehranDateTime(reviewedAt);
     const startIsTime = /^\d{1,2}:\d{2}$/.test(normalizeDigits(start));
     const activityLine = end === notRecorded && startIsTime
-      ? `بازه فعالیت: شروع ${start}`
-      : `بازه فعالیت: ${start} - ${end}`;
+      ? `⏱️ بازه فعالیت: شروع ${start}`
+      : `⏱️ بازه فعالیت: ${start} - ${end}`;
 
     const reportLines = [
       `📋 گزارش فعالیت ${name} ${translateRole(role)}`,
